@@ -85,9 +85,10 @@ class DiophantineDecryptTests(unittest.TestCase):
 
         sol = d.decrypt("29", Config(a=3, b=5))
         x_part = sol.split("General solution:", 1)[1]
-        # 'x = x0 {+/-}sx t,  y = y0 {+/-}sy t'
-        mx = re.search(r"x = (-?\d+) ([+-])(\d+) t", x_part)
-        my = re.search(r"y = (-?\d+) ([+-])(\d+) t", x_part)
+        # 'x = x0 {+/-} sx k,  y = y0 {+/-} sy k'  (parameter is k, and there
+        # may be two spaces before the sign: one from _report, one from _signed)
+        mx = re.search(r"x = (-?\d+)\s+([+-])\s*(\d+)\s*k", x_part)
+        my = re.search(r"y = (-?\d+)\s+([+-])\s*(\d+)\s*k", x_part)
         assert mx and my
         step_x = int(mx.group(2) + mx.group(3))
         step_y = int(my.group(2) + my.group(3))

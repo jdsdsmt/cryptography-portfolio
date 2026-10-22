@@ -18,7 +18,8 @@ import re
 import sys
 from collections.abc import Callable, Sequence
 
-from . import affine, caesar, diophantine, vigenere
+from . import affine, caesar, diophantine, simple_des, vigenere
+from .simple_des import BLOCK_LEN
 from .ciphers import (
     Cipher,
     CipherConfig,
@@ -52,6 +53,11 @@ def _whitelist(text: str) -> str:
 def _group(text: str, size: int = 5) -> str:
     """Split ``text`` into space separated chunks of ``size`` characters."""
     return " ".join(text[i : i + size] for i in range(0, len(text), size))
+
+
+def _group_bits(text: str) -> str:
+    """Split a bit string into space separated twelve bit blocks."""
+    return _group(text, BLOCK_LEN)
 
 
 def _prompt(message: str) -> str:
@@ -121,6 +127,9 @@ def _make_config(cipher: Cipher, mode: str) -> CipherConfig:
     elif cipher is vigenere.vigenere:
         params["key"] = _prompt("Vigenere key (blank = LEMON): ") or "LEMON"
 
+    elif cipher is simple_des.des:
+        params["key"] = _prompt("DES key (9 bits, blank = 111111111): ") or "111111111"
+
     return CipherConfigImpl(params)
 
 
@@ -175,6 +184,45 @@ def _run(cipher: Cipher, mode: str) -> None:
     print(f"\n{verb} result: {shown}")
 
 
+def _run_des(cipher: Cipher, mode: str) -> None:
+    """Handle the Simplified DES cipher, whose input is a raw bit string.
+
+    DES encrypts and decrypts bit by bit, so the message is filtered to ``0``
+    and ``1`` and must be a whole number of twelve bit blocks. Crack brute forces
+    the 512 nine bit keys in order.
+    """
+    bits = _prompt("Enter the DES message as 0s and 1s: ")
+    bits = "".join(ch for ch in bits if ch in ("0", "1"))
+    if not bits:
+        print("\nPlease enter a non-empty string of 0s and 1s.")
+        return
+    if len(bits) % BLOCK_LEN != 0:
+        print(
+            f"\nThe message must be a whole number of {BLOCK_LEN}-bit blocks, "
+            f"but {len(bits)} bits is not a multiple of {BLOCK_LEN}."
+        )
+        return
+
+    config = _make_config(cipher, mode)
+    try:
+        if mode == "crack":
+            candidates = cipher.crack(bits)
+            print("\nSimplified DES cracked candidates:")
+            for plaintext, cand in candidates:
+                print(f"  {cand.parameters['key']} -> {_group_bits(plaintext)}")
+            return
+        result = (
+            cipher.encrypt(bits, config)
+            if mode == "encrypt"
+            else cipher.decrypt(bits, config)
+        )
+    except InvalidParameterError as exc:
+        print(f"\nInvalid parameter: {exc}")
+        return
+    verb = "Encrypted" if mode == "encrypt" else "Decrypted"
+    print(f"\n{verb} result: {_group_bits(result)}")
+
+
 def _run_diophantine(cipher: Cipher, mode: str) -> None:
     """Handle the Diophantine solver, whose inputs are points and equations.
 
@@ -224,21 +272,22 @@ def _run_diophantine(cipher: Cipher, mode: str) -> None:
 # and a tuple such as "(1, 2, 3)" pasted from a previous run parses cleanly.
 _SPLIT_RE = re.compile(r"[\s,;()]+")
 
+# Variable arity: the minimum number of integer arguments a tool accepts.
+# solve_crt uses this, entered as an even count of congruences, so 2 is the
+# minimum (one congruence, reduced to itself).
+_VAR_ARITY = 2
+
 # The cryptomath tools, in menu order: (name, description, arity). The arity is
 # how many integer arguments the tool takes, which is also how many the menu
-# prompts for. solve_crt takes an even number, entered interleaved as
-# "n1 mod m1 n2 mod m2", so its arity reflects that convention.
+# prompts for. solve_crt takes a variable even count, entered interleaved as
+# "n1 mod m1 n2 mod m2 ...", so its arity is the _VAR_ARITY sentinel below.
 _MATH_TOOLS: list[tuple[str, str, int]] = [
     ("gcd", "greatest common divisor of two integers", 2),
     ("extended_gcd", "Bezout coefficients (g, x, y) for gcd", 2),
     ("find_mod_inverse", "modular inverse of a mod n (a must be coprime)", 2),
     ("prime_factors", "prime factorization of an integer", 1),
     ("primitive_root", "is a a primitive root mod p? (p prime)", 2),
-    (
-        "solve_crt",
-        "Chinese Remainder Theorem solution (enter as n1 mod m1 n2 mod m2)",
-        4,
-    ),
+    ("solve_crt", "Chinese Remainder Theorem solution (n1 mod m1 n2 mod m2 ...)", _VAR_ARITY),
 ]
 
 # Backends for each tool, given the parsed integer list. solve_crt's values are
@@ -287,6 +336,26 @@ def _parse_ints(text: str, n: int) -> list[int]:
         return _parse_ints(text, n)
 
 
+def _parse_even_ints(text: str) -> list[int]:
+    """Return an even number of integers from ``text`` (at least two).
+
+    Like :func:`_parse_ints`, but for ``solve_crt`` which needs a nonzero even
+    count, with one congruence per residue/modulus pair, entered interleaved as
+    ``n1 mod m1 n2 mod m2 ...``. Reprompts until the count and values are both
+    usable, so one bad line doesn't crash the tool.
+    """
+    tokens = [tok for tok in _SPLIT_RE.split(text) if tok]
+    while len(tokens) == 0 or len(tokens) % 2 != 0:
+        tokens = [
+            tok for tok in _SPLIT_RE.split(_prompt("Enter an even number of integers (>0): ")) if tok
+        ]
+    try:
+        return [int(tok) for tok in tokens]
+    except ValueError:
+        print("Please enter integers.")
+        return _parse_even_ints(text)
+
+
 def _run_math_tool(name: str) -> None:
     """Prompt for the arguments of one cryptomath tool and print its result.
 
@@ -296,7 +365,12 @@ def _run_math_tool(name: str) -> None:
     """
     _, _, arity = next(t for t in _MATH_TOOLS if t[0] == name)
     try:
-        values = _parse_ints("", arity)
+        # solve_crt takes a variable even count of congruences; every other tool
+        # takes exactly its arity.
+        if arity == _VAR_ARITY:
+            values = _parse_even_ints("")
+        else:
+            values = _parse_ints("", arity)
         print(f"\n{_MATH_BACKENDS[name](values)}")
     except ValueError as exc:
         print(f"\n{exc}")
@@ -334,6 +408,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             mode = _pick_mode(cipher)
             if cipher is diophantine.diophantine:
                 _run_diophantine(cipher, mode)
+            elif cipher is simple_des.des:
+                _run_des(cipher, mode)
             else:
                 _run(cipher, mode)
         except (EOFError, KeyboardInterrupt):

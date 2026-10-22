@@ -234,20 +234,23 @@ def _format_equation(a: int, b: int, c: int) -> str:
 def _signed(value: int) -> str:
     """Format ``value`` with an explicit plus or minus sign.
 
-    No space is inserted between the sign and the digits so the output stays
-    easy to round-trip: ``+5`` and ``-3`` parse back as integers cleanly.
+    One space is inserted after the sign but not after the digits, so the
+    family reads like ``+ 5k`` and ``- 3k`` rather than ``+5k`` or ``+ 5 k``.
     """
-    return f"+{value}" if value >= 0 else f"-{abs(value)}"
+    return f" + {value}" if value >= 0 else f" - {abs(value)}"
 
 
 def _report(a: int, b: int, c: int, x0: int, y0: int, g: int) -> str:
-    """Build the two line solve report: a solution plus the general family."""
+    """Build the two line solve report: a solution plus the general family.
+
+    The parameter of the family is ``k`` so it reads as ``+ 5k`` / ``- 3k``.
+    """
     step_x = b // g
     step_y = -(a // g)
     return (
         f"Solution (x, y) = ({x0}, {y0})\n"
-        f"General solution: x = {x0} {_signed(step_x)} t,  "
-        f"y = {y0} {_signed(step_y)} t   (for any integer t)"
+        f"General solution: x = {x0} {_signed(step_x)}k,  "
+        f"y = {y0} {_signed(step_y)}k   (for any integer k)"
     )
 
 

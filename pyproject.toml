@@ -13,7 +13,18 @@ dependencies = [
 
 [project.scripts]
 cipher-toolkit = "cipher_toolkit:main"
+tests = "cipher_toolkit._run_tests:main"
 
 [build-system]
 requires = ["uv_build>=0.9.17,<0.10.0"]
 build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 120
+
+# The DES tables are hand-formatted by hand, so keep Ruff from reflowing
+# full_des.py. Format that file manually with `ruff format` when you want it.
+extend-exclude = ["src/cipher_toolkit/full_des.py"]
+
+[tool.ruff.format]
+skip-magic-trailing-comma = true
