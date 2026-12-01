@@ -10,7 +10,7 @@ ciphers are available. To add a new cipher:
 
 from __future__ import annotations
 
-from . import affine, caesar, diophantine, simple_des, vigenere
+from . import affine, aes, caesar, diophantine, elgamal, full_des, otp, rsa, simple_des, vigenere
 from .ciphers import registry
 
 
@@ -21,7 +21,12 @@ def register_all() -> None:
         affine.affine,
         diophantine.diophantine,
         simple_des.des,
+        full_des.des,
+        aes.aes,
         vigenere.vigenere,
+        otp.otp,
+        elgamal.elgamal,
+        rsa.rsa,
     ):
         if not registry.has(cipher.name):
             registry.register(cipher)

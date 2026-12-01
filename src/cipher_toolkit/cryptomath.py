@@ -1,27 +1,43 @@
 """
 Number theory helpers.
 
-This module is not a cipher. It has the number theory functions needed for
-cryptography: gcd, extended_gcd, the totient phi, prime factoring, and the
-primitive root functions.
+This module is not a cipher. It holds the number theory functions used across
+the toolkit:
 
-gcd tells you if an Affine multiplier is usable. extended_gcd then finds
-the modular inverse, which is the main thing you need when decrypting.
+- ``gcd``, ``extended_gcd``, ``find_mod_inverse``, and ``solve_crt`` for
+  Euclidean division, Diophantine equations, modular inverses, and the Chinese
+  Remainder Theorem.
+- ``is_prime_trial``, ``is_prime_fermat``, ``is_prime_miller_rabin``,
+  ``is_prime``, and ``random_prime`` for primality testing and prime generation.
+- ``prime_factors``, ``factor`` (Fermat, Pollard rho, Pollard p-1, and
+  quadratic sieve via ``factoring.py``), and ``phi`` for factoring and Euler's
+  totient.
+- ``has_primitive_root``, ``primitive_root``, ``smallest_primitive_root``, and
+  ``all_primitive_roots`` for checking and finding primitive roots mod n.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+import math
+import random
 
 __all__ = [
     "all_primitive_roots",
     "extended_gcd",
+    "factor",
     "find_mod_inverse",
     "gcd",
+    "is_prime_fermat",
+    "is_prime_miller_rabin",
+    "is_prime",
+    "is_prime_trial",
     "has_primitive_root",
     "phi",
     "prime_factors",
     "primitive_root",
+    "random_prime",
     "smallest_primitive_root",
     "solve_crt",
+    "SWITCH_POINT",
 ]
 
 
@@ -211,6 +227,292 @@ def prime_factors(n: int) -> list[int]:
     return factors
 
 
+def is_prime_trial(n: int) -> bool:
+    """Whether ``n`` is prime, via trial division by every candidate up to ``sqrt(n)``.
+
+    This is the naive, deterministic test: divide ``n`` by 2, 3, 4, ... until
+    the divisor passes ``sqrt(n)``. It never has a false positive or a false
+    negative, but it is slow for large ``n``. ``is_prime_fermat`` and
+    ``is_prime_miller_rabin`` trade this slowness for speed at the cost of a
+    small chance of a false positive on large composites.
+    """
+    if n < 2:
+        return False
+    i = 2
+    while i * i <= n:
+        if n % i == 0:
+            return False
+        i += 1
+    return True
+
+
+# Private alias so the many internal callers (``_next_prime``) keep importing
+# the trial division primality check under the ``_is_prime`` name.
+_is_prime = is_prime_trial
+
+
+def factor_of_two(n: int) -> int:
+    """Return the largest power of two that divides ``n`` (``n`` odd gives 1)."""
+    return n & -n
+
+
+def _next_prime(n: int) -> int:
+    """Return the smallest prime strictly greater than ``n``."""
+    candidate = n + 1
+    while not _is_prime(candidate):
+        candidate += 1
+    return candidate
+
+
+def is_prime_fermat(n: int, bases: tuple[int, ...] = (2, 3, 5, 7, 11, 13)) -> bool:
+    """Whether ``n`` is *probably* prime by Fermat's little theorem.
+
+    Fermat's little theorem says that for a prime ``p`` and any base ``a``
+    coprime with ``p``, ``a**(p - 1) == 1 (mod p)``. So a base whose power
+    fails the congruence proves ``n`` composite; bases that pass merely
+    suggest primality. Checking several distinct bases makes false positives
+    rare, but a few composite *Carmichael* numbers pass every base and are
+    still reported as probably prime -- the reason this test is called
+    "weak". ``is_prime_miller_rabin`` closes that hole.
+
+    Parameters
+    n:
+        The number to test. Must be at least 2; anything below is not prime.
+    bases:
+        The witness bases to check. Each must be a positive integer less than
+        ``n`` (bases ``>= n`` are skipped, since they are not valid witnesses
+        mod ``n``). Bases that share a factor with ``n`` are skipped too: that
+        gcd is a factor finding shortcut, not part of Fermat's little theorem,
+        which is only stated for bases coprime with ``n``. More bases is
+        stronger but slower.
+
+    Returns
+    bool
+        ``True`` if every base passes (probably prime, with the Carmichael
+        exception above), ``False`` if any base exposes a factor (definitely
+        composite).
+
+    """
+    if n < 2:
+        return False
+    if n in (2, 3):
+        # Too small for the standard bases to be valid witnesses; both are prime.
+        return True
+    for a in bases:
+        if a < 2 or a >= n:
+            continue  # a witness must be a genuine unit in the range 2..n-1
+        if gcd(a, n) != 1:
+            continue  # not coprime: a gcd factor, not a Fermat witness
+        if pow(a, n - 1, n) != 1:
+            return False  # base a caught a factor
+    return True
+
+
+def is_prime_miller_rabin(n: int, rounds: int = 40, seed: int | None = None) -> bool:
+    """Whether ``n`` is probably prime by the Miller-Rabin primality test.
+
+    A refinement of the Fermat test. Write ``n - 1 == 2**r * d`` with ``d``
+    odd; a base ``a`` "witnesses" compositeness only when neither ``a**d`` nor
+    any repeated square of it lands on 1 or ``n - 1`` mod ``n``. This catches
+    the Carmichael numbers that Fermat lets slip, at the cost of being
+    probabilistic rather than deterministic. With ``rounds`` independent bases
+    the chance of a false positive on a real composite is at most ``4**-rounds``;
+    40 rounds leaves roughly one chance in 10**24.
+
+    Parameters
+    n:
+        The number to test. Must be at least 2; anything below is not prime.
+    rounds:
+        How many independent random bases to test. More is stronger, until the
+        point of diminishing returns well before a dozen.
+    seed:
+        Optional seed for ``random`` so a run is reproducible. Omit it for
+        unseeded randomness, or pass one when you want the same answer every
+        time.
+
+    Returns
+    bool
+        ``True`` only when every round fails to find a factor (probably prime),
+        ``False`` as soon as one base exposes a factor (definitely composite).
+
+    """
+    if n < 2:
+        return False
+    if n in (2, 3):
+        return True
+    if n % 2 == 0:
+        return False
+
+    # Peel off the factors of two from n - 1 so n - 1 == 2**r * d with d odd.
+    r = factor_of_two(n - 1).bit_length() - 1
+    d = (n - 1) >> r
+
+    if seed is not None:
+        random.seed(seed)
+
+    for _ in range(rounds):
+        a = random.randrange(2, n - 1)
+        x = pow(a, d, n)
+        if x == 1 or x == n - 1:
+            continue  # this round finds nothing; try the next base
+        for _ in range(r - 1):
+            x = pow(x, 2, n)
+            if x == n - 1:
+                break  # a nontrivial square root of 1: pass this round
+        else:
+            return False  # no root of -1 appeared: a is a witness of compositeness
+    return True
+
+
+# Numbers at or below this are trial divided by ``is_prime``; larger ones use
+# the randomized Miller-Rabin test. Trial division is fast and simple this low,
+# but degrades to ``O(sqrt(n))`` above it, which is where the randomized test
+# becomes the faster choice for large inputs.
+SWITCH_POINT = 10000
+
+
+def is_prime(n: int, rounds: int = 40, seed: int | None = None) -> bool:
+    """Whether ``n`` is prime, choosing the cheapest fast enough method.
+
+    This is the function to reach for in practice: it wraps the three tests and
+    picks by size. Below ``SWITCH_POINT`` it just uses the fully deterministic
+    trial division test; there is no randomness and no false positive. Above
+    that it switches to the randomized Miller-Rabin test, which is far faster
+    for large numbers at the cost of a tiny, well bounded false positive rate.
+    Fermat is intentionally not used here: it can be fooled by Carmichael
+    numbers and offers no advantage over Miller-Rabin, so routing everything
+    through Miller-Rabin avoids that pitfall entirely.
+
+    Parameters
+    n:
+        The number to test. Must be at least 2; anything below is not prime.
+    rounds:
+        Passed straight through to Miller-Rabin only for large ``n`` (ignored
+        for small ``n``, which use trial division). See ``is_prime_miller_rabin``.
+    seed:
+        Optional seed passed to Miller-Rabin for reproducibility of large ``n``;
+        ignored for small ``n``.
+
+    Returns
+    bool
+        ``True`` when ``n`` is prime, ``False`` otherwise.
+
+    """
+    if n < 2:
+        return False
+    if n <= SWITCH_POINT:
+        return is_prime_trial(n)
+    return is_prime_miller_rabin(n, rounds=rounds, seed=seed)
+
+
+def random_prime(b: int, rounds: int = 40, seed: int | None = None) -> int:
+    """
+    Return a random ``b``-bit prime: a prime in the range ``2**(b - 1) ..
+    2**b - 1``.
+
+    RSA needs two large primes of the same size for its modulus, so ``b`` is
+    the shared bit length. A ``b`` bit prime is at least ``2**(b - 1)`` (the
+    top bit is set, so it really is ``b`` bits wide) and at most
+    ``2**b - 1`` (the largest value ``b`` bits can hold). This is exactly the
+    interval the course spec asks for when it says "a random prime between
+    ``2**(b-1)`` and ``2**b - 1``".
+
+    A candidate is drawn from the range, forced odd, and then stepped up by
+    two (staying odd) until ``is_prime`` reports a prime. When the step
+    overflows the top of the range the walk wraps back to the bottom, so the
+    search always terminates: every interval ``[2**(b-1), 2**b - 1]`` for
+    ``b >= 2`` contains a prime. Only odd candidates are ever tested, which is
+    the whole point -- it cuts the number of tests roughly in half while
+    leaving the only even prime (2) well out of reach (it never sits in a
+    ``b >= 2`` range).
+
+    Parameters
+    b:
+        The bit length of the prime to return. Must be at least 2.
+    rounds:
+        Passed straight through to Miller-Rabin for large ``b`` (ignored for
+        small ``b``, which use trial division). See ``is_prime_miller_rabin``.
+    seed:
+        Optional seed for Miller-Rabin reproducibility of the large-``b`` path.
+        ``None`` leaves each draw unseeded.
+
+    Returns
+    int
+        A prime in ``2**(b - 1) .. 2**b - 1``, inclusive.
+
+    Raises
+    ValueError
+        If ``b < 2``, since a single bit can only hold the values 0 and 1,
+        neither of which is prime -- the smallest prime range is the
+        2 bit interval [2, 3].
+    """
+    if b < 2:
+        raise ValueError(f"Need a bit length of at least 2 for a prime! Got {b}")
+    low = 1 << (b - 1)  # 2**(b-1), inclusive lower bound
+    high = (1 << b) - 1  # 2**b - 1, inclusive upper bound
+    # Prime hunting: draw a random odd candidate, then step upward by two
+    # (staying odd) until is_prime reports a hit. When the step would pass the
+    # top of the range, wrap to the bottom of the range and keep going. The
+    # range is guaranteed to contain a prime (Bertrand's postulate), so the
+    # search always terminates. Testing only odd candidates is the point: it
+    # roughly halves the work, and the only even prime (2) never sits in a
+    # b >= 2 range, so nothing is lost.
+    candidate = random.randint(low, high)
+    if candidate % 2 == 0:
+        candidate += 1  # make it odd
+    while True:
+        if is_prime(candidate, rounds=rounds, seed=seed):
+            return candidate
+        candidate += 2
+        if candidate > high:  # stepped past the top: wrap back to the bottom
+            candidate = low if low % 2 == 1 else low + 1
+
+
+from .factoring import factor_with_method
+
+
+def factor(n: int, method: str = "pollard_rho") -> list[int]:
+    """
+    Return the list of prime factors of a *known* composite ``n`` using ``method``.
+
+    Like ``prime_factors`` this returns the primes in ascending order, with
+    repeats (``factor(100)`` is ``[2, 2, 5, 5]``). The difference is that here
+    ``n`` is declared composite, and the caller chooses *how* to crack it,
+    because the smart methods trade off against ``prime_factors`` depending on
+    how the factors are shaped.
+
+    ``method`` is one of ``"fermat"``, ``"pollard_rho"``, ``"pollard_pminus1"``,
+    or ``"quadratic"``. ``"pollard_rho"`` is the default: it beats the others
+    whenever either of them would work, so it is the safe general choice.
+
+    Parameters
+    n:
+        The composite number to crack. Must be greater than ``1``.
+    method:
+        One of ``"fermat"``, ``"pollard_rho"``, ``"pollard_pminus1"``, or
+        ``"quadratic"``.
+
+    Returns
+    list of int
+        The prime factors in ascending order. The prime powers (``2, 4, 8, ...``)
+        are the one case these methods cannot handle on their own (none of them
+        has a second factor to point at), so ``factor`` quietly falls back to the
+        trial division ``prime_factors`` and returns ``[2, 2, ..., 2]``.
+
+    Raises
+    ValueError
+        If ``n <= 1``, or if ``method`` is not one of the named methods.
+    """
+    if n <= 1:
+        raise ValueError(f"Cannot factor {n}! Need a number greater than 1")
+
+    # Thin wrapper: validate the domain here, then delegate to the solver in
+    # ``factoring`` (which raises on an unknown method name).
+    return factor_with_method(n, method)
+
+
+
+
 def phi(n: int) -> int:
     """
     Return Euler's totient of ``n``: how many numbers from 1 to n are coprime
@@ -315,36 +617,43 @@ def _has_order(a: int, order: int, n: int) -> bool:
     return True
 
 
-def primitive_root(a: int, p: int) -> bool:
+def primitive_root(a: int, n: int) -> bool:
     """
-    Return whether ``a`` is a primitive root modulo ``p``, i.e. whether it
-    generates the whole multiplicative group mod ``p``.
+    Return whether ``a`` is a primitive root modulo ``n``, i.e. whether it
+    generates the whole multiplicative group mod ``n``.
 
-    A primitive root has order ``p - 1`` (the biggest order anything can have).
-    Fermat's little theorem guarantees ``a**(p-1)`` is 1 mod ``p``, but we also
-    need no smaller power to be 1. We only check ``a**((p-1)/q)`` for the prime
-    factors ``q`` of ``p - 1``; if none of those is 1, then the order is full.
+    A primitive root has order ``phi(n)`` (``n - 1`` when ``n`` is prime).
+    First verify that the multiplicative group mod ``n`` is cyclic
+    (``has_primitive_root(n)``), then check that ``a`` is coprime to ``n``
+    and ``a**(phi(n)/q) != 1 (mod n)`` for every prime factor ``q`` of
+    ``phi(n)``.
 
     Parameters
     a:
-        The candidate generator. Any integer; it is reduced modulo ``p`` first.
-    p:
+        The candidate generator. Any integer; it is reduced modulo ``n`` first.
+    n:
         The modulus, which must be at least 2.
 
     Returns
     bool
-        ``True`` when ``a`` has order ``p - 1`` mod ``p`` and so generates the
+        ``True`` when ``a`` has order ``phi(n)`` mod ``n`` and so generates the
         group, ``False`` otherwise.
 
     Raises
         ValueError
-            If ``p < 2``, since there is no multiplicative group below a
+            If ``n < 2``, since there is no multiplicative group below a
             modulus of 2.
     """
-    if p < 2:
-        raise ValueError(f"Modulus must be at least 2! Got {p}")
-    # A primitive root mod p has order p - 1, the full multiplicative group.
-    return _has_order(a % p, p - 1, p)
+    if n < 2:
+        raise ValueError(f"Modulus must be at least 2! Got {n}")
+    if is_prime(n):
+        # Fast path for prime moduli: every prime has a primitive root and
+        # phi(n) == n - 1, so we avoid factoring n itself.
+        return _has_order(a % n, n - 1, n)
+    # Composite moduli only have primitive roots when n is 4, p**k, or 2*p**k.
+    if not has_primitive_root(n):
+        return False
+    return _has_order(a % n, phi(n), n)
 
 
 def smallest_primitive_root(n: int) -> int:

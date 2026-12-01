@@ -13,6 +13,7 @@ from src.cipher_toolkit.cryptomath import (
     all_primitive_roots,
     has_primitive_root,
     phi,
+    primitive_root,
     smallest_primitive_root,
 )
 
@@ -214,6 +215,38 @@ class AllPrimitiveRootsTests(unittest.TestCase):
             # Every root is a genuine unit coprime with n.
             for r in roots:
                 self.assertEqual(gcd(r, n), 1, msg=f"n={n} r={r}")
+
+
+class PrimitiveRootPredicateTests(unittest.TestCase):
+    """Cross check ``primitive_root(a, n)`` across prime, composite, and invalid moduli."""
+
+    def test_domain(self):
+        # No multiplicative group structure exists for moduli below 2.
+        for bad in (1, 0, -5):
+            with self.assertRaises(ValueError):
+                primitive_root(1, bad)
+
+    def test_composite_cyclic_and_non_cyclic_moduli(self):
+        # n=9 (cyclic, phi=6) has primitive roots 2 and 5, NOT 4 (order 3).
+        self.assertTrue(primitive_root(2, 9))
+        self.assertTrue(primitive_root(5, 9))
+        self.assertFalse(primitive_root(4, 9))
+        self.assertFalse(primitive_root(3, 9))
+        # n=14 (2*7, cyclic) has primitive roots 3 and 5.
+        self.assertTrue(primitive_root(3, 14))
+        self.assertTrue(primitive_root(5, 14))
+        self.assertFalse(primitive_root(9, 14))
+        # Noncyclic moduli have no primitive roots.
+        for n in (8, 12, 15, 16):
+            for a in range(1, n):
+                self.assertFalse(primitive_root(a, n), msg=f"a={a}, n={n}")
+
+    def test_matches_reference_across_moduli(self):
+        # Independent ground truth via brute force order calculation.
+        for n in range(2, 80):
+            expected = set(_bruteforce_primitive_roots(n))
+            for a in range(1, n):
+                self.assertEqual(primitive_root(a, n), a in expected, msg=f"a={a}, n={n}")
 
 
 if __name__ == "__main__":

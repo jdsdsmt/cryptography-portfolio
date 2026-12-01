@@ -208,7 +208,7 @@ class DES(Cipher):
 
     def encrypt(self, plaintext: str, config: CipherConfig) -> str:
         key_bits = _hex_to_bits(self._config_key(config))
-        plaintext_bits = _hex_to_bits(plaintext)
+        plaintext_bits = _hex_to_bits(_validate_hex_blocks(plaintext, "plaintext"))
         round_keys = self._round_keys(key_bits)
 
         return _bits_to_hex(self._process(plaintext_bits, round_keys))
@@ -216,7 +216,7 @@ class DES(Cipher):
 
     def decrypt(self, ciphertext: str, config: CipherConfig) -> str:
         key_bits = _hex_to_bits(self._config_key(config))
-        ciphertext_bits = _hex_to_bits(ciphertext)
+        ciphertext_bits = _hex_to_bits(_validate_hex_blocks(ciphertext, "ciphertext"))
         round_keys = self._round_keys(key_bits)
 
         return _bits_to_hex(
@@ -340,6 +340,38 @@ class DES(Cipher):
 def _blocks(text: str) -> Sequence[str]:
     """Split ``text`` into sixty four bit blocks. Requires an even multiple."""
     return [text[i : i + BLOCK_LEN] for i in range(0, len(text), BLOCK_LEN)]
+
+
+def _validate_hex_blocks(hex_string: str, label: str) -> str:
+    """
+    Make sure ``hex_string`` is made up of whole 64 bit DES blocks (16 hex chars each).
+
+    Parameters
+    hex_string:
+        Plaintext or ciphertext in hex.
+    label:
+        Either ``"plaintext"`` or ``"ciphertext"`` for error messages.
+
+    Returns
+    str
+        Stripped, uppercased hex string.
+
+    Raises
+    InvalidParameterError
+        If ``hex_string`` is empty, has nonhex characters, or isn't a multiple
+        of 16 hex digits.
+    """
+    if not isinstance(hex_string, str):
+        raise InvalidParameterError(f"DES {label} must be a hex string, got {hex_string!r}")
+    cleaned = hex_string.strip().upper()
+    if not cleaned or set(cleaned) - HEX_DIGITS:
+        raise InvalidParameterError(f"DES {label} must contain only hex characters (0-9, A-F)")
+    if len(cleaned) % KEY_HEX_LEN != 0:
+        raise InvalidParameterError(
+            f"DES {label} must be a multiple of {KEY_HEX_LEN} hex characters (64-bit blocks), "
+            f"got {len(cleaned)}"
+        )
+    return cleaned
 
 
 def _hex_to_bits(hex_string: str) -> str:

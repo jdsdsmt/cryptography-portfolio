@@ -18,25 +18,43 @@ import re
 import sys
 from collections.abc import Callable, Sequence
 
-from . import affine, caesar, diophantine, simple_des, vigenere
-from .simple_des import BLOCK_LEN
+from . import aes, affine, caesar, differential, diophantine, elgamal, full_des, otp, rsa, simple_des, vigenere
 from .ciphers import (
     Cipher,
     CipherConfig,
     CipherConfigImpl,
-    CrackError,
     InvalidParameterError,
     registry,
 )
 from .cryptomath import (
     extended_gcd,
+    factor,
     find_mod_inverse,
     gcd,
+    is_prime,
+    is_prime_fermat,
+    is_prime_miller_rabin,
+    is_prime_trial,
     prime_factors,
     primitive_root,
+    random_prime,
     solve_crt,
 )
+from .diffie_hellman import (
+    DHParameters,
+    compute_shared_secret,
+    derive_key_hex,
+)
+from .diffie_hellman import (
+    generate_keypair as generate_dh_keypair,
+)
+from .diffie_hellman import (
+    generate_parameters as generate_dh_parameters,
+)
+from .frequency import analyze_frequency
 from .register import register_all
+from .sha256 import sha256, sha256_hex
+from .simple_des import BLOCK_LEN
 
 # Only these ciphers operate purely on the character alphabet so the CLI can
 # strip everything else and group the alphabet ciphertext. Other ciphers
@@ -64,8 +82,8 @@ def _prompt(message: str) -> str:
     return input(message).strip()
 
 
-def _read_message() -> str:
-    return input("Enter message: ")
+def _read_message(prompt: str = "Enter message: ") -> str:
+    return input(prompt)
 
 
 def _pick_cipher() -> Cipher | None:
@@ -129,6 +147,18 @@ def _make_config(cipher: Cipher, mode: str) -> CipherConfig:
 
     elif cipher is simple_des.des:
         params["key"] = _prompt("DES key (9 bits, blank = 111111111): ") or "111111111"
+
+    elif cipher is full_des.des:
+        params["key"] = (
+            _prompt("Full DES key (16 hex chars, blank = FFFFFFFFFFFFFFFF): ")
+            or "F" * 16
+        )
+
+    elif cipher is aes.aes:
+        params["key"] = (
+            _prompt("AES-128 key (32 hex chars, blank = 000...0): ")
+            or "0" * 32
+        )
 
     return CipherConfigImpl(params)
 
@@ -223,6 +253,160 @@ def _run_des(cipher: Cipher, mode: str) -> None:
     print(f"\n{verb} result: {_group_bits(result)}")
 
 
+def _run_full_des(cipher: Cipher, mode: str) -> None:
+    """Handle full 64 bit DES, whose message and key are 16 char hex blocks.
+
+    Both the message and the key are hex strings (16 hex digits per 64 bit
+    block). Leaving the key blank uses the all ones key ``FFFFFFFFFFFFFFFF``.
+    """
+    data = _prompt("Enter the DES message as hex (64-bit blocks, 16 hex chars each): ")
+    data = data.upper()
+    if not data or any(ch not in "0123456789ABCDEF" for ch in data):
+        print("\nPlease enter a non-empty string of hexadecimal characters.")
+        return
+    if len(data) % 16 != 0:
+        print(
+            f"\nThe message must be a whole number of 64-bit blocks, "
+            f"but {len(data)} hex characters is not a multiple of 16."
+        )
+        return
+
+    config = _make_config(cipher, mode)
+    try:
+        result = (
+            cipher.encrypt(data, config)
+            if mode == "encrypt"
+            else cipher.decrypt(data, config)
+        )
+    except InvalidParameterError as exc:
+        print(f"\nInvalid parameter: {exc}")
+        return
+    verb = "Encrypted" if mode == "encrypt" else "Decrypted"
+    print(f"\n{verb} result: {result}")
+
+
+def _run_otp(cipher: Cipher, mode: str) -> None:
+    """Handle One-Time Pad in text (mod 26), PRBG bit XOR, or LFSR bit XOR mode.
+
+    Reads the message before generating a random pad so the pad matches the
+    message length, and prints the generated pad so the user can decrypt later.
+    """
+    variant = _prompt(
+        "OTP variant - (t)ext [mod-26], (p)rbg bits [XOR], or (l)fsr bits [XOR] [t]: "
+    ).lower()
+
+    if variant in ("", "t", "text"):
+        raw = _read_message()
+        if not raw:
+            print("\nPlease enter a non-empty message.")
+            return
+        key = _prompt("One Time Pad keystream (letters, blank = random): ")
+        if not key:
+            if mode == "encrypt":
+                # Size the random pad to the already read message and print it so
+                # the caller actually has the pad needed for decryption.
+                key = otp.pad_key(len(raw))
+                print(f"Generated random keystream: {key}")
+            else:
+                key = otp.DEFAULT_KEY
+                print(f"No keystream entered; using default '{key}'.")
+        try:
+            config = otp.Config(key=key)
+            result = (
+                cipher.encrypt(raw, config)
+                if mode == "encrypt"
+                else cipher.decrypt(raw, config)
+            )
+        except InvalidParameterError as exc:
+            print(f"\nInvalid parameter: {exc}")
+            return
+        verb = "Encrypted" if mode == "encrypt" else "Decrypted"
+        print(f"\n{verb} result: {result}")
+        return
+
+    if variant in ("p", "prbg"):
+        # Filter to raw bit characters so spaced bit groups paste cleanly.
+        bits = "".join(ch for ch in _prompt("Enter binary message (0s and 1s): ") if ch in ("0", "1"))
+        if not bits:
+            print("\nPlease enter a non-empty string of 0s and 1s.")
+            return
+        keystream = "".join(
+            ch for ch in _prompt("PRBG bit keystream (blank = random): ") if ch in ("0", "1")
+        )
+        if not keystream:
+            if mode != "encrypt":
+                # Decryption cannot invent a random pad; it needs the original one.
+                print("\nDecrypting requires the bit keystream used during encryption.")
+                return
+            keystream = otp.prbg_bits(len(bits))
+            print(f"Generated PRBG keystream: {keystream}")
+        try:
+            result = otp.xor_bits(bits, keystream)
+        except ValueError as exc:
+            print(f"\n{exc}")
+            return
+        verb = "Encrypted" if mode == "encrypt" else "Decrypted"
+        print(f"\n{verb} bits: {result}")
+        return
+
+    if variant in ("l", "lfsr"):
+        bits = "".join(ch for ch in _prompt("Enter binary message (0s and 1s): ") if ch in ("0", "1"))
+        if not bits:
+            print("\nPlease enter a non-empty string of 0s and 1s.")
+            return
+        seed = "".join(
+            ch for ch in _prompt("LFSR seed bits [1001]: ") if ch in ("0", "1")
+        ) or "1001"
+        raw_taps = _prompt("LFSR 1-based tap positions [1 2]: ") or "1 2"
+        try:
+            taps = [int(tok) for tok in _SPLIT_RE.split(raw_taps) if tok]
+            # The same (seed, taps) pair reproduces the exact keystream for decrypt.
+            keystream = otp.lfsr_bits(seed, taps, len(bits))
+            print(f"Generated LFSR keystream: {keystream}")
+            result = otp.xor_bits(bits, keystream)
+        except ValueError as exc:
+            print(f"\n{exc}")
+            return
+        verb = "Encrypted" if mode == "encrypt" else "Decrypted"
+        print(f"\n{verb} bits: {result}")
+        return
+
+    print(f"\nUnknown OTP variant {variant!r}; enter 't', 'p', or 'l'.")
+
+
+def _run_aes(cipher: Cipher, mode: str) -> None:
+    """Handle AES, whose message and key are hex strings.
+
+    AES encrypts and decrypts 128 bit blocks as bytes, so the message is the
+    hex of those bytes and the key is 32 hex chars. The default key is the
+    all zero key.
+    """
+    data = _prompt("Enter the AES message as hex (128-bit blocks): ")
+    data = data.lower()
+    if not data or any(ch not in "0123456789abcdef" for ch in data):
+        print("\nPlease enter a non-empty string of hexadecimal characters.")
+        return
+    if len(data) % 32 != 0:
+        print(
+            f"\nThe message must be a whole number of 16-byte blocks, "
+            f"but {len(data)} hex characters is not a multiple of 32."
+        )
+        return
+
+    config = _make_config(cipher, mode)
+    try:
+        result = (
+            cipher.encrypt(data, config)
+            if mode == "encrypt"
+            else cipher.decrypt(data, config)
+        )
+    except InvalidParameterError as exc:
+        print(f"\nInvalid parameter: {exc}")
+        return
+    verb = "Encrypted" if mode == "encrypt" else "Decrypted"
+    print(f"\n{verb} result: {result}")
+
+
 def _run_diophantine(cipher: Cipher, mode: str) -> None:
     """Handle the Diophantine solver, whose inputs are points and equations.
 
@@ -267,6 +451,99 @@ def _run_diophantine(cipher: Cipher, mode: str) -> None:
     print(f"\n{result}")
 
 
+def _run_elgamal(cipher: Cipher, mode: str) -> None:
+    """Handle ElGamal, whose message and key components are decimal integers.
+
+    ElGamal is a public key scheme over Z_p*, so the message is a decimal
+    integer mapped as ``m = M mod p`` and the ciphertext is the pair
+    ``c1, c2``. Encrypt needs the public key (p, g, h); decrypt needs the
+    private key x. The user can supply a key directly or generate one.
+    """
+    # Supply the key: enter its parts, or generate a fresh keypair.
+    choice = _prompt("ElGamal key: paste a key, or generate one (p g h x, blank = generate): ").strip()
+    if not choice:
+        try:
+            p, g, h, x = elgamal.generate_keypair(16)
+            print(f"\nGenerated 16-bit keypair: p={p}, g={g}, h={h}, x={x}")
+        except ValueError as exc:
+            print(f"\n{exc}")
+            return
+    else:
+        try:
+            p, g, h, x = map(int, choice.split())
+        except ValueError:
+            print("\nPlease enter the key as four integers: p g h x")
+            return
+
+    if mode == "encrypt":
+        config = elgamal.ElGamalConfig(p=p, g=g, h=h)
+        message = _prompt("Enter the ElGamal message (decimal integer): ")
+        try:
+            result = cipher.encrypt(message, config)
+        except InvalidParameterError as exc:
+            print(f"\nInvalid parameter: {exc}")
+            return
+        print(f"\nEncrypted result: {result}")
+        return
+
+    # decrypt needs the private key.
+    config = elgamal.ElGamalConfig(p=p, g=g, h=h, x=x)
+    ciphertext = _prompt("Enter the ElGamal ciphertext (e.g. 'c1=..,c2=..'): ")
+    try:
+        result = cipher.decrypt(ciphertext, config)
+    except InvalidParameterError as exc:
+        print(f"\nInvalid parameter: {exc}")
+        return
+    print(f"\nDecrypted result: {result}")
+
+
+def _run_rsa(cipher: Cipher, mode: str) -> None:
+    """Handle RSA, whose messages and keys are decimal integers.
+
+    Encrypt uses ``(n, e)``; decrypt uses ``(n, d)``. Users may supply either
+    ``n e`` / ``n d`` (two integers), ``n e d`` (three integers), or leave the
+    prompt blank to generate a fresh 16 bit prime keypair.
+    """
+    choice = _prompt(
+        "RSA key: paste 'n e d' (or 'n e' / 'n d'), blank = generate: "
+    ).strip()
+    if not choice:
+        try:
+            n, e, d = rsa.generate_keypair(16)
+            print(f"\nGenerated 16-bit-prime keypair: n={n}, e={e}, d={d}")
+        except ValueError as exc:
+            print(f"\n{exc}")
+            return
+    else:
+        try:
+            parts = [int(tok) for tok in choice.split()]
+        except ValueError:
+            print("\nPlease enter the key as integers: n e d (or n e / n d)")
+            return
+        if len(parts) == 3:
+            n, e, d = parts
+        elif len(parts) == 2:
+            n = parts[0]
+            e = parts[1] if mode == "encrypt" else None
+            d = parts[1] if mode == "decrypt" else None
+        else:
+            print("\nPlease enter the key as two or three integers: n e d (or n e / n d)")
+            return
+
+    try:
+        config = rsa.RSAConfig(n=n, e=e, d=d)
+        if mode == "encrypt":
+            message = _prompt("Enter the RSA message (decimal integer): ")
+            result = cipher.encrypt(message, config)
+            print(f"\nEncrypted result: {result}")
+        else:
+            ciphertext = _prompt("Enter the RSA ciphertext (decimal integer): ")
+            result = cipher.decrypt(ciphertext, config)
+            print(f"\nDecrypted result: {result}")
+    except InvalidParameterError as exc:
+        print(f"\nInvalid parameter: {exc}")
+
+
 # A regular expression splitting the raw entry of cryptomath tools on commas,
 # semicolons, or runs of whitespace, so an entry like "12, 8" works
 # and a tuple such as "(1, 2, 3)" pasted from a previous run parses cleanly.
@@ -285,9 +562,16 @@ _MATH_TOOLS: list[tuple[str, str, int]] = [
     ("gcd", "greatest common divisor of two integers", 2),
     ("extended_gcd", "Bezout coefficients (g, x, y) for gcd", 2),
     ("find_mod_inverse", "modular inverse of a mod n (a must be coprime)", 2),
-    ("prime_factors", "prime factorization of an integer", 1),
-    ("primitive_root", "is a a primitive root mod p? (p prime)", 2),
+    ("prime_factors", "prime factorization of an integer (trial division)", 1),
+    ("factor", "factor a composite integer (fermat, pollard_rho, pollard_pminus1, quadratic)", _VAR_ARITY),
+    ("is_prime", "primality test (trial division, Fermat, Miller-Rabin)", 1),
+    ("random_prime", "random prime of a given bit length (b >= 2)", 1),
+    ("primitive_root", "check whether a is a primitive root mod n", 2),
     ("solve_crt", "Chinese Remainder Theorem solution (n1 mod m1 n2 mod m2 ...)", _VAR_ARITY),
+    ("analyze_frequency", "frequency of each character in a text", _VAR_ARITY),
+    ("differential", "differential cryptanalysis attack on Simplified DES (3 rounds)", _VAR_ARITY),
+    ("sha256", "SHA-256 cryptographic hash digest", _VAR_ARITY),
+    ("diffie_hellman", "Diffie-Hellman discrete-log key exchange", _VAR_ARITY),
 ]
 
 # Backends for each tool, given the parsed integer list. solve_crt's values are
@@ -302,6 +586,7 @@ _MATH_BACKENDS: dict[str, Callable[[list[int]], str]] = {
         f"modular inverse of {vs[0]} mod {vs[1]} = {find_mod_inverse(vs[0], vs[1])}"
     ),
     "prime_factors": lambda vs: f"prime factors of {vs[0]} = {prime_factors(vs[0])}",
+    "random_prime": lambda vs: f"random {vs[0]}-bit prime = {random_prime(vs[0])}",
     "primitive_root": lambda vs: (
         f"{vs[0]} is "
         f"{'a primitive' if primitive_root(vs[0], vs[1]) else 'not a primitive'} "
@@ -333,13 +618,13 @@ def _parse_ints(text: str, n: int) -> list[int]:
         return [int(tok) for tok in tokens]
     except ValueError:
         print("Please enter integers.")
-        return _parse_ints(text, n)
+        return _parse_ints("", n)
 
 
 def _parse_even_ints(text: str) -> list[int]:
     """Return an even number of integers from ``text`` (at least two).
 
-    Like :func:`_parse_ints`, but for ``solve_crt`` which needs a nonzero even
+    Like ``_parse_ints``, but for ``solve_crt`` which needs a nonzero even
     count, with one congruence per residue/modulus pair, entered interleaved as
     ``n1 mod m1 n2 mod m2 ...``. Reprompts until the count and values are both
     usable, so one bad line doesn't crash the tool.
@@ -353,7 +638,7 @@ def _parse_even_ints(text: str) -> list[int]:
         return [int(tok) for tok in tokens]
     except ValueError:
         print("Please enter integers.")
-        return _parse_even_ints(text)
+        return _parse_even_ints("")
 
 
 def _run_math_tool(name: str) -> None:
@@ -363,6 +648,53 @@ def _run_math_tool(name: str) -> None:
     tool's own ``ValueError`` (raised inside gcd, the inverse, CRT, etc.), which
     the caller's ``except`` block renders as a message rather than a traceback.
     """
+    if name == "analyze_frequency":
+        try:
+            text = _prompt("Enter text to analyze: ")
+            result = analyze_frequency(text)
+            if not result:
+                print("\nEntered no characters to analyze.")
+                return
+            print("\nCharacter frequencies (most to least frequent):")
+            for char, freq in result.items():
+                print(f"  {char!r}: {freq:.4f}")
+            print(f"  total characters: {len(text)}")
+        except Exception as exc:  # noqa: BLE001 - surface as a message
+            print(f"\n{exc}")
+        return
+
+    if name == "sha256":
+        fmt = _prompt("Input format - (t)ext or (h)ex [t]: ").lower()
+        try:
+            if fmt in ("", "t", "text"):
+                # Read without stripping so trailing/leading spaces affect the digest.
+                digest = sha256(_read_message("Enter text to hash: "))
+            elif fmt in ("h", "hex"):
+                digest = sha256_hex(_prompt("Enter hex bytes to hash: "))
+            else:
+                print(f"\nUnknown input format {fmt!r}; enter 'text' or 'hex'.")
+                return
+            print(f"\nSHA-256: {digest}")
+        except ValueError as exc:
+            print(f"\n{exc}")
+        return
+
+    if name == "factor":
+        _run_factor()
+        return
+
+    if name == "is_prime":
+        _run_is_prime()
+        return
+
+    if name == "differential":
+        _run_differential()
+        return
+
+    if name == "diffie_hellman":
+        _run_diffie_hellman()
+        return
+
     _, _, arity = next(t for t in _MATH_TOOLS if t[0] == name)
     try:
         # solve_crt takes a variable even count of congruences; every other tool
@@ -374,6 +706,117 @@ def _run_math_tool(name: str) -> None:
         print(f"\n{_MATH_BACKENDS[name](values)}")
     except ValueError as exc:
         print(f"\n{exc}")
+
+
+def _run_diffie_hellman() -> None:
+    """Run an interactive Diffie-Hellman key exchange in generated or manual mode."""
+    mode = _prompt("Mode - (g)enerate parameters or (m)anual (p g a b) [g]: ").strip().lower()
+    try:
+        if mode in ("", "g", "generate"):
+            raw_bits = _prompt("Prime bit size [16]: ").strip()
+            bit_size = 16 if not raw_bits else int(raw_bits)
+            params = generate_dh_parameters(bit_size)
+            alice = generate_dh_keypair(params)
+            bob = generate_dh_keypair(params)
+        elif mode in ("m", "manual"):
+            tokens = [t for t in _SPLIT_RE.split(_prompt("Enter p g a b: ").strip()) if t]
+            if len(tokens) != 4:
+                print("\nPlease enter four integers: p g a b")
+                return
+            p, g, a, b = (int(token) for token in tokens)
+            params = DHParameters(p, g)
+            alice = generate_dh_keypair(params, private_key=a)
+            bob = generate_dh_keypair(params, private_key=b)
+        else:
+            print(f"\nUnknown mode {mode!r}; enter 'g' or 'm'.")
+            return
+
+        shared_secret = compute_shared_secret(params, alice.private_key, bob.public_key)
+        derived = derive_key_hex(shared_secret)
+    except ValueError as exc:
+        print(f"\n{exc}")
+        return
+
+    print(f"\nParameters: p = {params.p}, g = {params.g}")
+    print(f"Alice: a = {alice.private_key}, A = {alice.public_key}")
+    print(f"Bob:   b = {bob.private_key}, B = {bob.public_key}")
+    print(f"Shared secret S = {shared_secret}")
+    print(f"Derived key (SHA-256): {derived}")
+
+
+def _run_factor() -> None:
+    """Ask for a composite number and factoring method, then print its prime factors."""
+    try:
+        (n,) = _parse_ints(_prompt("Enter composite integer n (> 1): "), 1)
+        method = (
+            _prompt("Method (fermat, pollard_rho, pollard_pminus1, quadratic) [pollard_rho]: ")
+            .lower()
+            or "pollard_rho"
+        )
+        factors = factor(n, method)
+        print(f"\nfactor({n}, {method!r}) = {factors}")
+    except ValueError as exc:
+        print(f"\n{exc}")
+
+
+def _run_is_prime() -> None:
+    """Test an integer for primality and show results for all three tests."""
+    (n,) = _parse_ints(_prompt("Enter integer n to test for primality: "), 1)
+    overall = is_prime(n)
+    # Trial division gets slow on big inputs, so skip it past 10^12.
+    trial_result = str(is_prime_trial(n)) if n <= 10**12 else "skipped (n > 10^12)"
+    fermat_result = is_prime_fermat(n)
+    mr_result = is_prime_miller_rabin(n)
+    print(f"\nis_prime({n}) = {overall}")
+    print(f"  Trial division: {trial_result}")
+    print(f"  Fermat test:    {fermat_result}")
+    print(f"  Miller-Rabin:   {mr_result}")
+
+
+def _run_differential() -> None:
+    """Run the 3 round differential attack on Simplified DES.
+
+    Builds chosen plaintext pairs with the same right half ``R0``, recovers the
+    8 bit last round key ``K4``, and tests known pairs to find the 9th bit of
+    the master key.
+    """
+    key_str = _prompt("9-bit target master key [110101100]: ") or "110101100"
+    if len(key_str) != simple_des.KEY_LEN or set(key_str) - {"0", "1"}:
+        print(f"\nMaster key must be {simple_des.KEY_LEN} bits of 0 and 1.")
+        return
+    raw_right = _prompt("Fixed 6-bit right half R0 (0..63) [0]: ")
+    raw_count = _prompt("Number of chosen plaintexts (2..64) [64]: ")
+    try:
+        right_half = int(raw_right) if raw_right else 0
+        count = int(raw_count) if raw_count else 64
+    except ValueError:
+        print("\nPlease enter integers for R0 and plaintext count.")
+        return
+    if not (0 <= right_half < (1 << simple_des.HALF_LEN)):
+        print(f"\nR0 must be in 0..{(1 << simple_des.HALF_LEN) - 1}.")
+        return
+    if not (2 <= count <= (1 << simple_des.HALF_LEN)):
+        print(f"\nPlaintext count must be in 2..{1 << simple_des.HALF_LEN}.")
+        return
+
+    master_int = int(key_str, 2)
+    round_keys = simple_des.DES._round_keys(key_str)
+    plaintexts = differential.generate_pairs(right_half, count)
+    recovered_k4 = differential.recover_last_round_key(plaintexts, round_keys)
+    true_k4 = int(differential.round_key(master_int, 3), 2)
+
+    print(f"\nTrue 8-bit last round key K4:      {true_k4:08b} ({true_k4})")
+    if recovered_k4 is None:
+        print("Could not recover K4 from the supplied pairs.")
+        return
+    print(f"Recovered 8-bit last round key K4: {recovered_k4:08b} ({recovered_k4})")
+
+    # K4 only gives 8 of the 9 master key bits, so check a few full pairs for the last bit.
+    known_pairs = [(p, differential.encrypt_block(p, round_keys)) for p in (1, 123, 2024, 4095)]
+    candidates = differential.recover_master_key(recovered_k4, known_pairs)
+    formatted = [f"{cand:09b} ({cand})" for cand in candidates]
+    print(f"Recovered master key candidate(s): {formatted}")
+    print(f"Matches true master key {key_str}: {master_int in candidates}")
 
 
 def _run_math_menu() -> None:
@@ -410,6 +853,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _run_diophantine(cipher, mode)
             elif cipher is simple_des.des:
                 _run_des(cipher, mode)
+            elif cipher is full_des.des:
+                _run_full_des(cipher, mode)
+            elif cipher is aes.aes:
+                _run_aes(cipher, mode)
+            elif cipher is otp.otp:
+                _run_otp(cipher, mode)
+            elif cipher is elgamal.elgamal:
+                _run_elgamal(cipher, mode)
+            elif cipher is rsa.rsa:
+                _run_rsa(cipher, mode)
             else:
                 _run(cipher, mode)
         except (EOFError, KeyboardInterrupt):
