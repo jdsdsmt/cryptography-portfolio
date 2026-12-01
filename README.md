@@ -2,6 +2,8 @@
 
 This is a small Python toolkit and interactive CLI for encrypting, decrypting, and cracking ciphers, along with the number theory and hashing tools used behind them. Each cipher lives in its own module and gets picked up by the CLI once registered.
 
+For the full portfolio writeups, background explanations, and worked examples for each topic, start at the [Project Wiki](https://github.com/jdsdsmt/cryptography-portfolio/wiki).
+
 ## Setup
 
 It uses Python 3.12+ and [`uv`](https://docs.astral.sh/uv/).
