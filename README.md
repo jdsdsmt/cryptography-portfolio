@@ -28,16 +28,16 @@ Run `uv run cipher-toolkit` and either pick a cipher (`1`-`10`) or pick `0` for 
 
 | Cipher | Input / Key Format | Notes |
 | --- | --- | --- |
-| Caesar | Text (letters only in CLI); `key` `0-25` (default `3`) | Shifts each letter by a fixed amount. Cracks by frequency scoring. |
-| Affine | Text (letters only in CLI); `a` coprime with 26, `b` (default `a=5, b=8`) | Maps letters as `(a*x + b) mod 26`. Cracks via frequency pairs (falls back to brute force). |
-| Diophantine | Encrypt: `"x, y"`; Decrypt: `c`; Crack: `"ax + by = c"` (default `a=2, b=3`) | Solves `a*x + b*y = c` over the integers using `extended_gcd`. |
-| Simplified DES | 12 bit binary blocks (`0` and `1`); 9 bit binary `key` (default `111111111`) | 4 round Feistel cipher with 2 S-boxes. Cracks by brute forcing all 512 keys. |
-| DES | 16 hex char (64 bit) blocks; 16 hex char `key` (default `FFFFFFFFFFFFFFFF`) | Full 16 round, 64 bit DES with all 8 S-boxes. |
-| AES | 32 hex char (128 bit) blocks; 32 hex char `key` (default all zeros) | AES-128 over GF(2^8), 10 rounds. |
-| Vigenere | Text; alphabetic keyword `key` (default `LEMON`) | Repeating keyword shifts. Cracks by finding key length (index of coincidence) and column frequencies. |
-| One Time Pad | Text mode (letters) or bit XOR mode (`0`/`1` bits with PRBG or LFSR) | Text mode shifts mod 26; PRBG and LFSR modes XOR bits. Prints generated random pads so you can decrypt. |
-| ElGamal | Nonnegative integer `m`; key `p g h x` or blank to generate 16 bit keys | Works in `Z_p*` (`m mod p`). Ciphertext format is `c1=<val>,c2=<val>`. |
-| RSA | Nonnegative integer `m < n`; key `n e d` / `n e` / `n d` or blank to generate | Textbook RSA using arbitrary precision Python ints. |
+| Caesar | Text (letters only in CLI). `key` `0-25` (default `3`) | Shifts each letter by a fixed amount. Cracks by frequency scoring. |
+| Affine | Text (letters only in CLI). `a` coprime with 26, `b` (default `a=5, b=8`) | Maps letters as `(a*x + b) mod 26`. Cracks via frequency pairs (falls back to brute force). |
+| Diophantine | Encrypt: `"x, y"`. Decrypt: `c`. Crack: `"ax + by = c"` (default `a=2, b=3`) | Solves `a*x + b*y = c` over the integers using `extended_gcd`. |
+| Simplified DES | 12 bit binary blocks (`0` and `1`). 9 bit binary `key` (default `111111111`) | 4 round Feistel cipher with 2 S-boxes. Cracks by brute forcing all 512 keys. |
+| DES | 16 hex char (64 bit) blocks. 16 hex char `key` (default `FFFFFFFFFFFFFFFF`) | Full 16 round, 64 bit DES with all 8 S-boxes. |
+| AES | 32 hex char (128 bit) blocks. 32 hex char `key` (default all zeros) | AES-128 over GF(2^8), 10 rounds. |
+| Vigenere | Text. alphabetic keyword `key` (default `LEMON`) | Repeating keyword shifts. Cracks by finding key length (index of coincidence) and column frequencies. |
+| One Time Pad | Text mode (letters) or bit XOR mode (`0`/`1` bits with PRBG or LFSR) | Text mode shifts mod 26. PRBG and LFSR modes XOR bits. Prints generated random pads so you can decrypt. |
+| ElGamal | Nonnegative integer `m`. key `p g h x` or blank to generate 16 bit keys | Works in `Z_p*` (`m mod p`). Ciphertext format is `(c1, c2)`. |
+| RSA | Nonnegative integer `m < n`. key `n e d` / `n e` / `n d` or blank to generate | Textbook RSA using arbitrary precision Python ints. |
 
 ### Math tools (`0. Math tools`)
 

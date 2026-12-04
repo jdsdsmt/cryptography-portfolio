@@ -175,27 +175,33 @@ class ElGamal(Cipher):
         c1 = pow(_g, ephemeral, p)
         secret = pow(h, ephemeral, p)
         c2 = (m * secret) % p
-        return f"c1={c1},c2={c2}"
+        return f"({c1}, {c2})"
 
     def decrypt(self, ciphertext: str, config: CipherConfig) -> str:
         p, _g, _h = self._group(config)
         x = config.get("x")
         if x is None:
             raise InvalidParameterError("ElGamal needs a private key (x) to decrypt.")
-        # "c1=..,c2=.." -> the two ciphertext components.
-        parts = ciphertext.replace(" ", "").split(",")
+        # "(c1, c2)" -> the two ciphertext components.
+        cleaned = ciphertext.strip()
+        if not (cleaned.startswith("(") and cleaned.endswith(")")):
+            raise InvalidParameterError(
+                f"Malformed ElGamal ciphertext: {ciphertext!r}. "
+                "Expected '(c1, c2)'."
+            )
+        parts = [part.strip() for part in cleaned[1:-1].split(",")]
         if len(parts) != 2:
             raise InvalidParameterError(
                 f"Malformed ElGamal ciphertext: {ciphertext!r}. "
-                "Expected 'c1=<value>,c2=<value>'."
+                "Expected '(c1, c2)'."
             )
         try:
-            c1 = int(parts[0].split("=", 1)[1])
-            c2 = int(parts[1].split("=", 1)[1])
-        except (ValueError, IndexError):
+            c1 = int(parts[0])
+            c2 = int(parts[1])
+        except ValueError:
             raise InvalidParameterError(
                 f"Malformed ElGamal ciphertext: {ciphertext!r}. "
-                "Expected 'c1=<value>,c2=<value>'."
+                "Expected '(c1, c2)'."
             )
         if not (0 <= c1 < p and 0 <= c2 < p):
             raise InvalidParameterError(

@@ -213,7 +213,7 @@ class RSA(Cipher):
         return False
 
     def crack(self, ciphertext: str) -> Sequence[tuple[str, CipherConfig]]:
-        raise CrackError("RSA cannot be cracked. It relies on the integer factorization assumption.")
+        raise CrackError("RSA cannot be cracked here. It relies on the integer factorization assumption.")
 
 
 rsa = RSA()

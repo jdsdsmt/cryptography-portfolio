@@ -488,7 +488,7 @@ def _run_elgamal(cipher: Cipher, mode: str) -> None:
 
     # decrypt needs the private key.
     config = elgamal.ElGamalConfig(p=p, g=g, h=h, x=x)
-    ciphertext = _prompt("Enter the ElGamal ciphertext (e.g. 'c1=..,c2=..'): ")
+    ciphertext = _prompt("Enter the ElGamal ciphertext (e.g. '(51755, 25938)'): ")
     try:
         result = cipher.decrypt(ciphertext, config)
     except InvalidParameterError as exc:

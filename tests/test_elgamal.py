@@ -12,6 +12,7 @@ Config validation, and the can_crack / crack contract.
 import unittest
 
 from src.cipher_toolkit import elgamal
+from src.cipher_toolkit.ciphers import InvalidParameterError
 from src.cipher_toolkit.elgamal import ElGamal, ElGamalConfig, generate_keypair
 from src.cipher_toolkit.register import register_all
 from src.cipher_toolkit.cryptomath import is_prime, primitive_root
@@ -66,6 +67,26 @@ class ElGamalRoundTripTests(unittest.TestCase):
                 config, _ = _fresh_keypair(bit_size)
                 ciphertext = elgamal.elgamal.encrypt("42", config)
                 self.assertEqual(elgamal.elgamal.decrypt(ciphertext, config), "42")
+
+    def test_encrypt_outputs_tuple_format(self):
+        config, _ = _fresh_keypair()
+        ciphertext = elgamal.elgamal.encrypt("42", config)
+        self.assertRegex(ciphertext, r"^\(\d+, \d+\)$")
+
+    def test_decrypt_accepts_tuple_with_optional_whitespace(self):
+        config, _ = _fresh_keypair()
+        ciphertext = elgamal.elgamal.encrypt("42", config)
+        c1, c2 = ciphertext[1:-1].split(", ")
+        for variant in (f"({c1}, {c2})", f"({c1},{c2})", f"  ( {c1} , {c2} )  "):
+            with self.subTest(variant=variant):
+                self.assertEqual(elgamal.elgamal.decrypt(variant, config), "42")
+
+    def test_decrypt_rejects_malformed_ciphertext(self):
+        config, _ = _fresh_keypair()
+        for bad in ("c1=2,c2=3", "2, 3", "(2)", "(2, 3, 4)", "(a, b)", "(2, 3", "2, 3)"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InvalidParameterError):
+                    elgamal.elgamal.decrypt(bad, config)
 
     def test_round_trip_requires_private_key_for_decrypt(self):
         p, g, h, _x = generate_keypair(16)
@@ -155,7 +176,7 @@ class ElGamalContractTests(unittest.TestCase):
 
     def test_crack_raises(self):
         with self.assertRaises(Exception):
-            elgamal.elgamal.crack("c1=2,c2=3")
+            elgamal.elgamal.crack("(2, 3)")
 
     def test_message_must_be_non_negative_integer(self):
         config, _ = _fresh_keypair()
