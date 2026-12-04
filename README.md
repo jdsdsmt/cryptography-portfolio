@@ -72,6 +72,6 @@ Run `uv run cipher-toolkit` and either pick a cipher (`1`-`10`) or pick `0` for 
 - `src/cipher_toolkit/*.py`: Individual cipher, key exchange, and hash modules.
 - `tests/`: Unit and CLI tests (`uv run tests`).
 
-### Test Generation
+## Test Generation
 
 - The tests in the `tests/` folder were generated with collaboration from a self-hosted Ornith-1.5:35b model served using Ollama and harnessed with Claude Code. The model was prompted to generate test cases for each cipher and math tool, ensuring coverage of edge cases and typical usage scenarios. 
