@@ -52,6 +52,7 @@ from .diffie_hellman import (
     generate_parameters as generate_dh_parameters,
 )
 from .frequency import analyze_frequency
+from .lfsr_attack import attack_lfsr
 from .register import register_all
 from .sha256 import sha256, sha256_hex
 from .simple_des import BLOCK_LEN
@@ -572,6 +573,7 @@ _MATH_TOOLS: list[tuple[str, str, int]] = [
     ("differential", "differential cryptanalysis attack on Simplified DES (3 rounds)", _VAR_ARITY),
     ("sha256", "SHA-256 cryptographic hash digest", _VAR_ARITY),
     ("diffie_hellman", "Diffie-Hellman discrete-log key exchange", _VAR_ARITY),
+    ("lfsr_attack", "Known plaintext attack on an LFSR stream cipher", _VAR_ARITY),
 ]
 
 # Backends for each tool, given the parsed integer list. solve_crt's values are
@@ -695,6 +697,10 @@ def _run_math_tool(name: str) -> None:
         _run_diffie_hellman()
         return
 
+    if name == "lfsr_attack":
+        _run_lfsr_attack()
+        return
+
     _, _, arity = next(t for t in _MATH_TOOLS if t[0] == name)
     try:
         # solve_crt takes a variable even count of congruences; every other tool
@@ -742,6 +748,40 @@ def _run_diffie_hellman() -> None:
     print(f"Bob:   b = {bob.private_key}, B = {bob.public_key}")
     print(f"Shared secret S = {shared_secret}")
     print(f"Derived key (SHA-256): {derived}")
+
+
+def _run_lfsr_attack() -> None:
+    """Run a known plaintext attack against an LFSR bit stream cipher."""
+    # Filter to raw bit characters so spaced bit groups paste cleanly.
+    known_plain = "".join(
+        ch for ch in _prompt("Enter known plaintext prefix bits (0s and 1s): ") if ch in ("0", "1")
+    )
+    ciphertext = "".join(
+        ch for ch in _prompt("Enter full ciphertext bits (0s and 1s): ") if ch in ("0", "1")
+    )
+
+    # Parse an optional LFSR degree, leaving blank to scan automatically.
+    raw_degree = _prompt("LFSR degree m (blank = auto-detect): ").strip()
+    degree: int | None = None
+    if raw_degree:
+        try:
+            degree = int(raw_degree)
+        except ValueError:
+            print("\nDegree m must be a positive integer.")
+            return
+
+    # Recover the LFSR parameters and print the decrypted plaintext.
+    try:
+        result = attack_lfsr(known_plain, ciphertext, degree=degree)
+    except ValueError as exc:
+        print(f"\n{exc}")
+        return
+
+    print(f"\nRecovered LFSR degree: {result.degree}")
+    print(f"Recovered seed: {result.seed}")
+    print(f"Recovered taps: {result.taps}")
+    print(f"Recovered keystream: {result.keystream}")
+    print(f"Decrypted plaintext: {result.plaintext}")
 
 
 def _run_factor() -> None:

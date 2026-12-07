@@ -85,6 +85,24 @@ class CLIToolsTests(unittest.TestCase):
         printed = "\n".join(" ".join(map(str, call.args)) for call in mock_print.call_args_list)
         self.assertIn("Matches true master key 110101100: True", printed)
 
+    def test_cli_math_tool_lfsr_attack(self):
+        seed = "1001"
+        taps = (1, 2)
+        full_plaintext = "1101001011100101"
+        full_keystream = otp.lfsr_bits(seed, taps, len(full_plaintext))
+        ciphertext = otp.xor_bits(full_plaintext, full_keystream)
+
+        with (
+            patch.object(cli, "_prompt", side_effect=[full_plaintext[:8], ciphertext, ""]),
+            patch("builtins.print") as mock_print,
+        ):
+            cli._run_math_tool("lfsr_attack")
+
+        printed = "\n".join(" ".join(map(str, call.args)) for call in mock_print.call_args_list)
+        self.assertIn(f"Recovered seed: {seed}", printed)
+        self.assertIn("Recovered taps: (1, 2)", printed)
+        self.assertIn(f"Decrypted plaintext: {full_plaintext}", printed)
+
 
 if __name__ == "__main__":
     unittest.main()

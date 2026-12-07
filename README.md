@@ -11,7 +11,7 @@ It uses Python 3.12+ and [`uv`](https://docs.astral.sh/uv/).
 ```bash
 uv sync                  # create .venv and install dependencies (numpy)
 uv run cipher-toolkit    # start the interactive CLI
-uv run tests             # run the test suite (307 tests)
+uv run tests             # run the test suite (325 tests)
 ```
 
 You can also run the tests directly with `unittest`:
@@ -54,6 +54,7 @@ Run `uv run cipher-toolkit` and either pick a cipher (`1`-`10`) or pick `0` for 
 11. `differential` - runs the 3 round differential cryptanalysis attack on Simplified DES to recover `K4` and the 9 bit master key.
 12. `sha256` - SHA-256 hash of UTF-8 text or hex bytes.
 13. `diffie_hellman` - Diffie-Hellman key exchange over `Z_p*` with SHA-256 key derivation (`diffie_hellman.py` also includes `discrete_log_bsgs`).
+14. `lfsr_attack` - known-plaintext attack on an LFSR bit-stream cipher via GF(2) Gaussian elimination (`lfsr_attack.py`).
 
 ## Adding a new cipher
 
@@ -69,6 +70,7 @@ Run `uv run cipher-toolkit` and either pick a cipher (`1`-`10`) or pick `0` for 
 - `src/cipher_toolkit/cryptomath.py`: `gcd`, `extended_gcd`, `find_mod_inverse`, `solve_crt`, `phi`, primality tests, `random_prime`, `factor`, and primitive root helpers.
 - `src/cipher_toolkit/factoring.py`: Fermat, Pollard rho, Pollard `p - 1`, and Quadratic Sieve implementations.
 - `src/cipher_toolkit/differential.py`: DDT builder and 3 round differential attack on Simplified DES.
+- `src/cipher_toolkit/lfsr_attack.py`: GF(2) linear solver and known-plaintext attack on LFSR bit streams.
 - `src/cipher_toolkit/*.py`: Individual cipher, key exchange, and hash modules.
 - `tests/`: Unit and CLI tests (`uv run tests`).
 
